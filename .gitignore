@@ -17,3 +17,8 @@ build/
 
 # Claude Code local (machine-specific) settings
 .claude/settings.local.json
+
+# Screenshot tool: compiled helpers and captured output
+Tools/Screenshots/windows
+Tools/Screenshots/uictl
+Tools/Screenshots/out/
