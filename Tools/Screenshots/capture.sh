@@ -3,8 +3,9 @@
 #
 #   ./capture.sh [output-dir] [search query]
 #
-# Writes player.png, search.png and queue.png — each a window-only capture with a
-# transparent background and no drop shadow, so they drop straight onto a web page.
+# Writes player.png, search.png, queue.png and history.png — each a window-only
+# capture with a transparent background and no drop shadow, so they drop straight
+# onto a web page.
 #
 # Requires the invoking terminal to hold Screen Recording *and* Accessibility
 # permission (System Settings › Privacy & Security). See README.md.
@@ -71,10 +72,25 @@ sleep 1
 grab search.png
 
 # --- queue ------------------------------------------------------------------
+# The player ends in two nav rows, ~28pt each: Queue then Recent Searches. Both
+# are addressed from the bottom edge, so the offsets below move if a row is
+# added, removed, or resized.
 ensure_open; read_geom
 ./uictl click $((WIN_X + 16)) $((WIN_Y + 16))     # back to the player
 sleep 1
 read_geom
-./uictl click $((WIN_X + 40)) $((WIN_Y + WIN_H - 22))  # Queue row at the bottom
+./uictl click $((WIN_X + 40)) $((WIN_Y + WIN_H - 50))  # Queue row
 sleep 2
 grab queue.png
+
+# --- recent searches --------------------------------------------------------
+ensure_open; read_geom
+./uictl click $((WIN_X + 16)) $((WIN_Y + 16))     # back to the player
+sleep 1
+read_geom
+./uictl click $((WIN_X + 40)) $((WIN_Y + WIN_H - 22))  # Recent Searches row
+sleep 2
+read_geom
+./uictl move $((WIN_X + WIN_W / 2)) $((WIN_Y + WIN_H + 80))  # pointer off the rows
+sleep 1
+grab history.png

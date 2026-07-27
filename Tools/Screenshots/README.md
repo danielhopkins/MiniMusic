@@ -3,7 +3,7 @@
 Captures the MiniMusic popover for the website and release notes.
 
 ```bash
-./capture.sh                                  # → ./out/{player,search,queue}.png
+./capture.sh                                  # → ./out/{player,search,queue,history}.png
 ./capture.sh ~/Desktop "bill evans waltz"     # custom output dir and search query
 ```
 
@@ -28,7 +28,7 @@ Without them the script fails quietly, usually reporting that the popover would 
   than hardcoded screen coordinates.
 - `uictl.swift` posts pointer moves and clicks via `CGEvent`.
 - `capture.sh` opens the popover by clicking the status item with System Events, then
-  drives the three views.
+  drives the four views.
 
 Two behaviours worth knowing, both of which cost time to rediscover:
 

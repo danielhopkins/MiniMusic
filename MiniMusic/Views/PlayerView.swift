@@ -24,10 +24,14 @@ struct PlayerView: View {
                     switch destination {
                     case .search:
                         SearchView()
+                    case .searchQuery(let query):
+                        SearchView(initialQuery: query)
                     case .queue:
                         QueueView()
                     case .library:
                         LibraryView()
+                    case .history:
+                        SearchHistoryView()
                     case .player:
                         EmptyView()
                     }
@@ -425,13 +429,35 @@ struct PlayerView: View {
     // MARK: - Navigation
 
     private var navigationSection: some View {
+        VStack(spacing: 0) {
+            navigationRow(
+                title: "Queue",
+                systemImage: "list.bullet",
+                detail: queueCountText,
+                destination: .queue
+            )
+            navigationRow(
+                title: "Recent Searches",
+                systemImage: "clock.arrow.circlepath",
+                detail: historyCountText,
+                destination: .history
+            )
+        }
+    }
+
+    private func navigationRow(
+        title: String,
+        systemImage: String,
+        detail: String,
+        destination: NavigationDestination
+    ) -> some View {
         Button {
-            navigationPath.append(NavigationDestination.queue)
+            navigationPath.append(destination)
         } label: {
             HStack {
-                Label("Queue", systemImage: "list.bullet")
+                Label(title, systemImage: systemImage)
                 Spacer()
-                Text(queueCountText)
+                Text(detail)
                     .foregroundStyle(.secondary)
                 Image(systemName: "chevron.right")
                     .font(.caption)
@@ -447,6 +473,11 @@ struct PlayerView: View {
     private var queueCountText: String {
         let count = playerVM.queueCount
         return count > 0 ? "\(count) up next" : ""
+    }
+
+    private var historyCountText: String {
+        let count = searchVM.history.entries.count
+        return count > 0 ? "\(count)" : ""
     }
 
     // MARK: - Helpers

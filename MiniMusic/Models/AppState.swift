@@ -6,6 +6,12 @@ enum NavigationDestination: Hashable {
     case search
     case queue
     case library
+    case history
+    /// Search opened with a query already in hand — re-running an entry from
+    /// history. A separate case (rather than setting the query then pushing
+    /// `.search`) so the query is applied by the pushed view itself and can't
+    /// race the navigation.
+    case searchQuery(String)
 }
 
 extension Notification.Name {

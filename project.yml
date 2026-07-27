@@ -29,8 +29,13 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.boulderhopkins.MiniMusic
-        MARKETING_VERSION: "26.723.0"
-        CURRENT_PROJECT_VERSION: "20"
+        MARKETING_VERSION: "26.723.1"
+        # The build number's single source of truth — release.sh and install.sh
+        # bump this line. CFBundleVersion (CURRENT_PROJECT_VERSION) is derived
+        # from it per configuration so it stays a plain integer here and both
+        # scripts can keep doing integer arithmetic on it.
+        BUILD_NUMBER: "21"
+        CURRENT_PROJECT_VERSION: "$(BUILD_NUMBER)"
         SWIFT_VERSION: "6.2"
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         DEVELOPMENT_TEAM: 25RCAA3JLJ
@@ -39,6 +44,11 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
         Debug:
+          # Locally built apps carry a "-dev" build number, so Settings reads
+          # "26.723.0 (20-dev)" and there's no mistaking one for a shipped
+          # build. Only the Release archive that release.sh notarizes — the one
+          # Sparkle ever sees — gets the bare number.
+          CURRENT_PROJECT_VERSION: "$(BUILD_NUMBER)-dev"
           CODE_SIGN_STYLE: Automatic
           CODE_SIGN_IDENTITY: Apple Development
         Release:
@@ -72,6 +82,7 @@ targets:
       - MiniMusic/Models/SearchCategory.swift
       - MiniMusic/Utilities/SearchQueryParser.swift
       - MiniMusic/Utilities/SearchPlanner.swift
+      - MiniMusic/Utilities/SearchHistory.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.boulderhopkins.MiniMusicTests

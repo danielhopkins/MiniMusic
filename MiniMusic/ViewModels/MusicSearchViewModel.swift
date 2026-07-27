@@ -161,12 +161,21 @@ import Observation
             isLoading = true
             errorMessage = nil
 
+            // Phase timings are recorded into history; the intent parse and the
+            // network round-trip are kept apart because they fail slow in
+            // different ways and only the split says which one is at fault.
+            let clock = ContinuousClock()
+            let searchStarted = clock.now
+
             // Resolve facets: an instant deterministic parse, refined into
             // structured facets by the on-device model when it's available.
             let deterministic = SearchFacets(deterministicallyParsing: trimmed)
             var facets = deterministic
             var refinedByModel = false
-            if let intent = await intentParser.parse(trimmed),
+            let parseStarted = clock.now
+            let intent = await intentParser.parse(trimmed)
+            let intentElapsed = clock.now - parseStarted
+            if let intent,
                !intent.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 facets = intent.facets
                 refinedByModel = true
@@ -201,11 +210,20 @@ import Observation
             case .text(_, let categories): activeCategories = categories
             }
 
+            let executeStarted = clock.now
             await execute(strategy)
+            let executeElapsed = clock.now - executeStarted
 
             if !Task.isCancelled {
                 isLoading = false
-                recordHistory(query: trimmed)
+                recordHistory(
+                    query: trimmed,
+                    timings: SearchHistoryEntry.Timings(
+                        intent: intentElapsed,
+                        search: executeElapsed,
+                        total: clock.now - searchStarted
+                    )
+                )
                 refreshComposers()
             }
         }
@@ -254,7 +272,7 @@ import Observation
     /// Logs the just-completed search and its result summary. Counts come from
     /// the raw collections (not the capped `allResults`) so history reflects
     /// everything the search actually returned.
-    private func recordHistory(query: String) {
+    private func recordHistory(query: String, timings: SearchHistoryEntry.Timings) {
         let counts = SearchHistoryEntry.ResultCounts(
             librarySongs: librarySongs.count,
             libraryAlbums: libraryAlbums.count,
@@ -271,7 +289,8 @@ import Observation
             query: query,
             usedIntelligence: usedIntelligence,
             counts: counts,
-            topResults: top
+            topResults: top,
+            timings: timings
         )
     }
 

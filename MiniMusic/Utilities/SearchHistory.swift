@@ -15,8 +15,28 @@ struct SearchHistoryEntry: Codable, Identifiable {
     /// "Title — Subtitle" for the first few displayed results, for a readable
     /// at-a-glance sense of what the search returned.
     var topResults: [String]
+    /// How long the search took. Optional so entries saved before timings were
+    /// recorded still decode.
+    var timings: Timings?
 
     var resultCount: Int { counts.total }
+
+    /// How long a search took, split into the two phases that behave very
+    /// differently: the on-device intent parse (variable, occasionally slow,
+    /// zero when the model is unavailable) and the MusicKit round-trip.
+    /// `total` spans the whole search including the planning between them, so
+    /// it's always ≥ `intent + search`.
+    struct Timings: Codable {
+        var intent: TimeInterval
+        var search: TimeInterval
+        var total: TimeInterval
+
+        init(intent: Duration, search: Duration, total: Duration) {
+            self.intent = intent.seconds
+            self.search = search.seconds
+            self.total = total.seconds
+        }
+    }
 
     struct ResultCounts: Codable {
         var librarySongs = 0
@@ -27,12 +47,47 @@ struct SearchHistoryEntry: Codable, Identifiable {
         var albums = 0
         var artists = 0
         var playlists = 0
-        /// Defaulted so history saved before radio search existed still decodes.
         var stations = 0
 
         var total: Int {
             librarySongs + libraryAlbums + libraryArtists + libraryPlaylists
                 + songs + albums + artists + playlists + stations
+        }
+
+        init(
+            librarySongs: Int = 0, libraryAlbums: Int = 0, libraryArtists: Int = 0,
+            libraryPlaylists: Int = 0, songs: Int = 0, albums: Int = 0,
+            artists: Int = 0, playlists: Int = 0, stations: Int = 0
+        ) {
+            self.librarySongs = librarySongs
+            self.libraryAlbums = libraryAlbums
+            self.libraryArtists = libraryArtists
+            self.libraryPlaylists = libraryPlaylists
+            self.songs = songs
+            self.albums = albums
+            self.artists = artists
+            self.playlists = playlists
+            self.stations = stations
+        }
+
+        /// Every count is optional on the way in, defaulting to zero. A property
+        /// default alone doesn't do this — synthesized decoding still demands the
+        /// key — so adding a category (as `stations` once was) would throw, and
+        /// `load()` treats a throw as "no history" and drops the whole log.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            func count(_ key: CodingKeys) throws -> Int {
+                try container.decodeIfPresent(Int.self, forKey: key) ?? 0
+            }
+            librarySongs = try count(.librarySongs)
+            libraryAlbums = try count(.libraryAlbums)
+            libraryArtists = try count(.libraryArtists)
+            libraryPlaylists = try count(.libraryPlaylists)
+            songs = try count(.songs)
+            albums = try count(.albums)
+            artists = try count(.artists)
+            playlists = try count(.playlists)
+            stations = try count(.stations)
         }
     }
 }
@@ -59,7 +114,8 @@ struct SearchHistoryEntry: Codable, Identifiable {
         query: String,
         usedIntelligence: Bool,
         counts: SearchHistoryEntry.ResultCounts,
-        topResults: [String]
+        topResults: [String],
+        timings: SearchHistoryEntry.Timings? = nil
     ) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -70,7 +126,8 @@ struct SearchHistoryEntry: Codable, Identifiable {
             query: trimmed,
             usedIntelligence: usedIntelligence,
             counts: counts,
-            topResults: topResults
+            topResults: topResults,
+            timings: timings
         )
 
         if let last = entries.first,
@@ -113,5 +170,13 @@ struct SearchHistoryEntry: Codable, Identifiable {
               let decoded = try? JSONDecoder().decode([SearchHistoryEntry].self, from: data)
         else { return [] }
         return decoded
+    }
+}
+
+private extension Duration {
+    /// Seconds as a `TimeInterval`, for storage and display.
+    var seconds: TimeInterval {
+        let parts = components
+        return TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) * 1e-18
     }
 }

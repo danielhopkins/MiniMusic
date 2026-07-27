@@ -2,6 +2,9 @@ import MusicKit
 import SwiftUI
 
 struct SearchView: View {
+    /// Query to run on appear, when this screen was opened from history.
+    var initialQuery: String?
+
     @Environment(MusicSearchViewModel.self) var searchVM
     @Environment(AppState.self) var appState
     @Environment(PlayerViewModel.self) private var playerVM
@@ -36,7 +39,12 @@ struct SearchView: View {
             installKeyMonitor()
             searchVM.prewarm()
         }
-        .task { isSearchFocused = true }
+        .task {
+            if let initialQuery, searchVM.searchQuery != initialQuery {
+                searchVM.searchQuery = initialQuery
+            }
+            isSearchFocused = true
+        }
         .onDisappear { removeKeyMonitor() }
     }
 

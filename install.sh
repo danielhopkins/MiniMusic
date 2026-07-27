@@ -14,10 +14,11 @@ NEW_VERSION="${MAJOR}.${MINOR}.${NEW_PATCH}"
 sed -i '' "s/MARKETING_VERSION: \"${CURRENT_VERSION}\"/MARKETING_VERSION: \"${NEW_VERSION}\"/" "$PROJECT_YML"
 echo "Version: ${CURRENT_VERSION} → ${NEW_VERSION}"
 
-# Bump build number
-CURRENT_BUILD=$(grep 'CURRENT_PROJECT_VERSION:' "$PROJECT_YML" | sed 's/.*"\(.*\)"/\1/')
+# Bump build number. BUILD_NUMBER, not CURRENT_PROJECT_VERSION: the latter is
+# derived from it and carries a "-dev" suffix in Debug (see project.yml).
+CURRENT_BUILD=$(grep '^ *BUILD_NUMBER:' "$PROJECT_YML" | sed 's/.*"\(.*\)"/\1/')
 NEW_BUILD=$((CURRENT_BUILD + 1))
-sed -i '' "s/CURRENT_PROJECT_VERSION: \"${CURRENT_BUILD}\"/CURRENT_PROJECT_VERSION: \"${NEW_BUILD}\"/" "$PROJECT_YML"
+sed -i '' "s/BUILD_NUMBER: \"${CURRENT_BUILD}\"/BUILD_NUMBER: \"${NEW_BUILD}\"/" "$PROJECT_YML"
 echo "Build: ${CURRENT_BUILD} → ${NEW_BUILD}"
 
 # Regenerate Xcode project
