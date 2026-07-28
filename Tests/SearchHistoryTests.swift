@@ -32,10 +32,10 @@ struct SearchHistoryTests {
             query: "kbco radio",
             usedIntelligence: false,
             counts: .init(stations: 1),
-            topResults: [],
+            results: nil,
             timings: .init(
-                intent: .milliseconds(420),
-                search: .milliseconds(780),
+                model: .milliseconds(420),
+                network: .milliseconds(780),
                 total: .milliseconds(1250)
             )
         )
@@ -43,16 +43,53 @@ struct SearchHistoryTests {
             SearchHistoryEntry.self, from: JSONEncoder().encode(entry)
         )
         let timings = try #require(decoded.timings)
-        #expect(abs(timings.intent - 0.42) < 0.0001)
-        #expect(abs(timings.search - 0.78) < 0.0001)
+        #expect(abs(timings.model - 0.42) < 0.0001)
+        #expect(abs((timings.network ?? 0) - 0.78) < 0.0001)
         #expect(abs(timings.total - 1.25) < 0.0001)
+        // Whatever the two measured phases didn't account for is ours.
+        #expect(abs((timings.processing ?? 0) - 0.05) < 0.0001)
+    }
+
+    @Test("Timings from before the network split decode, without inventing a split")
+    func decodesPreSplitTimings() throws {
+        let legacy = """
+        { "intent": 0.42, "search": 0.83, "total": 1.25 }
+        """
+        let timings = try JSONDecoder().decode(
+            SearchHistoryEntry.Timings.self, from: Data(legacy.utf8)
+        )
+        // `intent` was the same measurement `model` is now.
+        #expect(abs(timings.model - 0.42) < 0.0001)
+        // `search` mixed network, re-rank and ranking — it can't be split after
+        // the fact, so both derived figures stay unknown rather than guessed.
+        #expect(timings.network == nil)
+        #expect(timings.processing == nil)
+    }
+
+    @Test("Removing an entry leaves the rest of the log intact")
+    func removeDropsOnlyThatEntry() {
+        let store = SearchHistoryStore()
+        store.clear()
+        for query in ["chopin", "brahms", "kbco radio"] {
+            store.record(query: query, usedIntelligence: false, counts: .init())
+        }
+        // Newest first, so "brahms" is the middle entry.
+        let target = try? #require(store.entries.first { $0.query == "brahms" })
+        store.remove(id: target?.id ?? UUID())
+
+        #expect(store.entries.map(\.query) == ["kbco radio", "chopin"])
+
+        // Removing something already gone is a no-op, not a crash.
+        store.remove(id: target?.id ?? UUID())
+        #expect(store.entries.count == 2)
+        store.clear()
     }
 
     @Test("A Duration converts to seconds without losing sub-millisecond detail")
     func subsecondPrecision() {
         let timings = SearchHistoryEntry.Timings(
-            intent: .microseconds(1500), search: .zero, total: .microseconds(1500)
+            model: .microseconds(1500), network: .zero, total: .microseconds(1500)
         )
-        #expect(abs(timings.intent - 0.0015) < 0.000001)
+        #expect(abs(timings.model - 0.0015) < 0.000001)
     }
 }

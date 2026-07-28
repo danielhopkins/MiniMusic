@@ -12,29 +12,83 @@ struct SearchHistoryEntry: Codable, Identifiable {
     /// Whether the on-device model shaped these results.
     var usedIntelligence: Bool
     var counts: ResultCounts
-    /// "Title — Subtitle" for the first few displayed results, for a readable
-    /// at-a-glance sense of what the search returned.
-    var topResults: [String]
+    /// The results themselves, grouped by kind and capped per group. What makes
+    /// a past search diagnosable: which bucket was empty, what landed in the
+    /// wrong one, and the ID of any specific item that looks wrong.
+    var results: SearchResultGroups?
+    /// Legacy: "Title — Subtitle" labels, before the results themselves were
+    /// kept. Read for old entries, no longer written — `results` supersedes it.
+    var topResults: [String]?
     /// How long the search took. Optional so entries saved before timings were
     /// recorded still decode.
     var timings: Timings?
+    /// How the query was read and routed. Kept so a search that came back with
+    /// junk can still be diagnosed later, once the results themselves are gone.
+    /// Optional for entries recorded before it was captured.
+    var interpretation: SearchInterpretation?
 
     var resultCount: Int { counts.total }
 
-    /// How long a search took, split into the two phases that behave very
-    /// differently: the on-device intent parse (variable, occasionally slow,
-    /// zero when the model is unavailable) and the MusicKit round-trip.
-    /// `total` spans the whole search including the planning between them, so
-    /// it's always ≥ `intent + search`.
+    /// Pretty JSON for the pasteboard, through the same encoder the live search
+    /// report uses so the two are directly comparable.
+    var json: String { DebugJSON.encode(self) }
+
+    /// A few "Title — Subtitle" labels for display, from the stored results —
+    /// falling back to the legacy labels for entries recorded before results
+    /// were kept.
+    func topLabels(limit: Int = 6) -> [String] {
+        if let results, !results.isEmpty { return results.labels(limit: limit) }
+        return Array((topResults ?? []).prefix(limit))
+    }
+
+    /// Where a search's wall-clock time went.
+    ///
+    /// Two phases are measured — the on-device model (intent parse plus any
+    /// vibe re-rank) and MusicKit requests (network plus Apple's service time).
+    /// Everything else is ours: ranking, de-duplication, rebuilding the result
+    /// collections. That third figure is derived rather than stored, so the
+    /// parts can't drift out of agreement with `total`.
     struct Timings: Codable {
-        var intent: TimeInterval
-        var search: TimeInterval
+        var model: TimeInterval
+        /// Nil on entries recorded before network and processing were told
+        /// apart — those only know the combined figure.
+        var network: TimeInterval?
         var total: TimeInterval
 
-        init(intent: Duration, search: Duration, total: Duration) {
-            self.intent = intent.seconds
-            self.search = search.seconds
+        /// Our own work on the main actor, or nil when `network` is unknown.
+        var processing: TimeInterval? {
+            network.map { max(0, total - model - $0) }
+        }
+
+        init(model: Duration, network: Duration, total: Duration) {
+            self.model = model.seconds
+            self.network = network.seconds
             self.total = total.seconds
+        }
+
+        /// The pre-split shape spelled `model` as `intent` and carried a
+        /// `search` figure that mixed network, re-rank and ranking together —
+        /// it has no honest equivalent here, so it's dropped rather than
+        /// reinterpreted. Keys are optional on the way in for the reason
+        /// `ResultCounts`' are: a throw drops the entire log.
+        private enum CodingKeys: String, CodingKey {
+            case model, network, total, intent
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            model = try container.decodeIfPresent(TimeInterval.self, forKey: .model)
+                ?? container.decodeIfPresent(TimeInterval.self, forKey: .intent)
+                ?? 0
+            network = try container.decodeIfPresent(TimeInterval.self, forKey: .network)
+            total = try container.decodeIfPresent(TimeInterval.self, forKey: .total) ?? 0
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(model, forKey: .model)
+            try container.encodeIfPresent(network, forKey: .network)
+            try container.encode(total, forKey: .total)
         }
     }
 
@@ -114,8 +168,9 @@ struct SearchHistoryEntry: Codable, Identifiable {
         query: String,
         usedIntelligence: Bool,
         counts: SearchHistoryEntry.ResultCounts,
-        topResults: [String],
-        timings: SearchHistoryEntry.Timings? = nil
+        results: SearchResultGroups? = nil,
+        timings: SearchHistoryEntry.Timings? = nil,
+        interpretation: SearchInterpretation? = nil
     ) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -126,8 +181,9 @@ struct SearchHistoryEntry: Codable, Identifiable {
             query: trimmed,
             usedIntelligence: usedIntelligence,
             counts: counts,
-            topResults: topResults,
-            timings: timings
+            results: results,
+            timings: timings,
+            interpretation: interpretation
         )
 
         if let last = entries.first,
@@ -141,6 +197,18 @@ struct SearchHistoryEntry: Codable, Identifiable {
         if entries.count > Self.maxEntries {
             entries.removeLast(entries.count - Self.maxEntries)
         }
+        save()
+    }
+
+    /// Drops a single entry — a search not worth keeping around.
+    func remove(_ entry: SearchHistoryEntry) {
+        remove(id: entry.id)
+    }
+
+    func remove(id: UUID) {
+        let before = entries.count
+        entries.removeAll { $0.id == id }
+        guard entries.count != before else { return }
         save()
     }
 

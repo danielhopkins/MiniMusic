@@ -116,6 +116,12 @@ enum CatalogueProbe {
             }
             let results = viewModel.allResults
             emit("   results: \(results.count)  (intelligence: \(viewModel.usedIntelligence))")
+            if let timings = viewModel.history.entries.first?.timings {
+                emit(String(
+                    format: "   timings: total %.2fs — model %.2fs · network %.2fs · app %.2fs",
+                    timings.total, timings.model, timings.network ?? 0, timings.processing ?? 0
+                ))
+            }
             for item in results.prefix(12) {
                 emit("     [\(item.sectionName)] \(item.title) — \(item.subtitle)")
             }

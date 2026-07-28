@@ -3,7 +3,7 @@ import Foundation
 /// The framework-free facets a query resolves to. Produced by the on-device
 /// model (`SearchIntent.facets`) or, in the fallback path, from the deterministic
 /// `SearchQueryParser`. Kept plain so the planner is fully unit-testable.
-struct SearchFacets: Equatable {
+struct SearchFacets: Equatable, Codable {
     var term: String
     var artist: String
     var album: String
@@ -80,5 +80,157 @@ extension SearchFacets {
     /// making the routing independent of where the model puts it.
     var namesPiece: Bool {
         !song.isEmpty || CatalogueReference.extract(from: term) != nil
+    }
+
+    /// True when the raw query actually asked for a station — it contains
+    /// "radio", "station", or "stations" as its own token.
+    ///
+    /// The model occasionally tags a plain artist/song query as `.station`
+    /// with none of that wording at all (e.g. "time to say goodbye boccelli"
+    /// → categories `[.station]`, term "Bocelli"). `matchingStations` then
+    /// requires the term to literally appear in a station's name, so a bare
+    /// artist name matches nothing — the search comes back completely empty
+    /// instead of the artist's music. This is the query-side half of the same
+    /// guard `matchingStations` applies to results.
+    static func rawQueryNamesStation(_ query: String) -> Bool {
+        query
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .contains { SearchCategory.keywords[$0.lowercased()] == .station }
+    }
+
+    /// True when `term` still resembles what was actually typed — sharing at
+    /// least one word with `query`, either exactly or, for words long enough
+    /// that a coincidence is unlikely (4+ letters), within a small spelling
+    /// fix's distance. Short words only ever count as a match when identical
+    /// — "let it be" must not "resemble" a hallucinated "Taylor Swift" just
+    /// because both happen to have a short word nearby.
+    static func termResemblesQuery(_ term: String, query: String) -> Bool {
+        func words(_ text: String) -> [String] {
+            text
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                .map(String.init)
+        }
+        let queryWords = words(query)
+        let termWords = words(term)
+        guard !queryWords.isEmpty, !termWords.isEmpty else { return true }
+
+        // A stylised name splits into fragments too short to compare word by
+        // word — "AC/DC" becomes ["ac", "dc"], which nothing in "acdc" matches.
+        // Comparing the punctuation-free forms recovers those. Equality only:
+        // containment here would let any short query ride along on a longer name.
+        if termWords.joined() == queryWords.joined() { return true }
+
+        return termWords.contains { termWord in
+            queryWords.contains { queryWord in
+                if termWord == queryWord { return true }
+                guard termWord.count >= 4, queryWord.count >= 4 else { return false }
+                // Containment only counts as a spelling fix when the two words
+                // are nearly the same length ("queen"/"queens"). A word that
+                // merely *starts* with the query is a different word —
+                // "radio" must not vouch for a term of "Radiohead".
+                if termWord.contains(queryWord) || queryWord.contains(termWord) {
+                    return abs(termWord.count - queryWord.count) <= 2
+                }
+                return levenshteinDistance(termWord, queryWord)
+                    <= max(1, min(termWord.count, queryWord.count) / 4)
+            }
+        }
+    }
+
+    /// Character-edit distance between two strings, for catching a spelling
+    /// correction that's still recognizably the same word.
+    private static func levenshteinDistance(_ a: String, _ b: String) -> Int {
+        let a = Array(a), b = Array(b)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var previous = Array(0...b.count)
+        for i in 1...a.count {
+            var current = [i] + [Int](repeating: 0, count: b.count)
+            for j in 1...b.count {
+                current[j] = a[i - 1] == b[j - 1]
+                    ? previous[j - 1]
+                    : 1 + min(previous[j - 1], previous[j], current[j - 1])
+            }
+            previous = current
+        }
+        return previous[b.count]
+    }
+
+    /// The categories to actually search with: the model's own reading,
+    /// unless it silently dropped a type keyword the user explicitly typed
+    /// ("queen best of **album**") while adding no artist, album, or song
+    /// facet that would justify the change — the only way that surfaces
+    /// afterward is the wrong kind of result coming back (songs instead of
+    /// the album search that was asked for). A model reading that does name
+    /// an artist/album/song earns the override, since that's exactly the
+    /// structured info that lets the planner route somewhere more specific
+    /// than a plain keyword-scoped search (e.g. "…songs from the red album").
+    static func resolvedCategories(
+        modelFacets: SearchFacets, deterministicCategories: [SearchCategory]
+    ) -> [SearchCategory] {
+        guard !deterministicCategories.isEmpty,
+              modelFacets.categories != deterministicCategories
+        else { return modelFacets.categories }
+
+        // Dropping the scope entirely is never the more specific reading — it
+        // can only widen the search back to everything. "queen album" came
+        // back with an artist and *no* categories, which lost the album scope
+        // without routing anywhere better.
+        if modelFacets.categories.isEmpty { return deterministicCategories }
+
+        guard modelFacets.artist.isEmpty, modelFacets.album.isEmpty, modelFacets.song.isEmpty
+        else { return modelFacets.categories }
+        return deterministicCategories
+    }
+
+    /// The facets a search actually runs with, given the raw query and the
+    /// on-device model's reading of it (`nil` when the model was unavailable,
+    /// failed, or returned nothing usable).
+    ///
+    /// This is the whole guard chain in one pure function. The steps interact —
+    /// rejecting a fabricated reading changes what the category resolution then
+    /// sees — so they're kept together and in order here rather than spread
+    /// through the view model, where the sequence couldn't be tested.
+    /// Returns the facets plus whether the model's reading actually survived,
+    /// which is what the Apple Intelligence indicator reflects.
+    static func resolve(
+        query: String, modelFacets: SearchFacets?
+    ) -> (facets: SearchFacets, usedIntelligence: Bool) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let deterministic = SearchFacets(deterministicallyParsing: trimmed)
+
+        // A reading with a blank term is no reading at all. Beyond that, the
+        // model can swap in an entity that's real and well cataloged but shares
+        // nothing with what was typed — "time to say goodbye" reliably comes
+        // back as "Taylor Swift". Falling back to the literal query beats
+        // confidently searching the wrong artist.
+        var facets = deterministic
+        var usedIntelligence = false
+        if let modelFacets,
+           !modelFacets.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           termResemblesQuery(modelFacets.term, query: trimmed) {
+            facets = modelFacets
+            usedIntelligence = true
+        }
+
+        // Keep a type keyword the user explicitly typed when the model dropped
+        // it without earning the override.
+        facets.categories = resolvedCategories(
+            modelFacets: facets, deterministicCategories: deterministic.categories)
+
+        // A station match requires the term to appear literally in a station's
+        // name, so a station category the query never asked for returns nothing
+        // at all rather than the artist's music.
+        if facets.categories.contains(.station), !rawQueryNamesStation(trimmed) {
+            facets.categories.removeAll { $0 == .station }
+        }
+        // A call sign is an opaque identifier, and the model's spelling
+        // correction treats it as a word — "kbco radio" comes back as "CPR",
+        // which would quietly play a station the user didn't ask for.
+        if facets.categories.contains(.station) {
+            facets.term = deterministic.term
+        }
+        return (facets, usedIntelligence)
     }
 }

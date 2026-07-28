@@ -2,7 +2,7 @@ import Foundation
 
 /// A kind of Apple Music search result. Used to scope a query to specific
 /// result types (e.g. "piano playlist" → `.playlist`).
-enum SearchCategory: String, CaseIterable {
+enum SearchCategory: String, CaseIterable, Codable {
     case song, album, artist, playlist, station
 
     /// Keyword → category, covering singular, plural and common synonyms. Used

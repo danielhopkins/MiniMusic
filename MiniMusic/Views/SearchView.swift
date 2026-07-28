@@ -11,6 +11,8 @@ struct SearchView: View {
 
     @State private var selectedIndex: Int?
     @State private var keyMonitor: Any?
+    @State private var copyNotice: String?
+    @State private var copyNoticeTask: Task<Void, Never>?
     @State private var favoritedIDs: Set<String> = []
     @State private var addedToLibraryIDs: Set<String> = []
     @FocusState private var isSearchFocused: Bool
@@ -45,7 +47,10 @@ struct SearchView: View {
             }
             isSearchFocused = true
         }
-        .onDisappear { removeKeyMonitor() }
+        .onDisappear {
+            removeKeyMonitor()
+            copyNoticeTask?.cancel()
+        }
     }
 
     // MARK: - Header
@@ -62,6 +67,25 @@ struct SearchView: View {
                 .font(.headline)
 
             Spacer()
+
+            if let copyNotice {
+                Text(copyNotice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .transition(.opacity)
+            }
+
+            // The same report Command-click copies, on a plain button — no
+            // modifier to remember, and nothing that depends on a context menu
+            // behaving inside a panel that hides when it stops being key.
+            Button { copyDebugReport(for: nil) } label: {
+                Image(systemName: "curlybraces")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Copy debug JSON for this search")
+            .accessibilityLabel("Copy debug JSON")
 
             if searchVM.usedIntelligence {
                 Image(systemName: "sparkles")
@@ -89,6 +113,39 @@ struct SearchView: View {
         dismiss()
     }
 
+    /// Command-click plays nothing — it copies the debug report instead. The
+    /// modifier is read from the current event state rather than through a
+    /// separate `.modifiers(.command)` gesture, so a command-click can't fire
+    /// both this and playback.
+    private func choose(_ item: SearchResultItem) {
+        if NSEvent.modifierFlags.contains(.command) {
+            copyDebugReport(for: item)
+        } else {
+            play(item)
+        }
+    }
+
+    // MARK: - Debug Report
+
+    /// Puts a JSON snapshot of the current search on the pasteboard: the query,
+    /// how the model and the planner read it, the phase timings, and every
+    /// result — the context a bad result can't be diagnosed without.
+    private func copyDebugReport(for item: SearchResultItem?) {
+        let report = searchVM.debugReport(selected: item)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report.json, forType: .string)
+
+        copyNoticeTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.15)) {
+            copyNotice = "Copied \(report.results.total) results"
+        }
+        copyNoticeTask = Task {
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.15)) { copyNotice = nil }
+        }
+    }
+
     // MARK: - Key Handling
 
     private func installKeyMonitor() {
@@ -102,12 +159,20 @@ struct SearchView: View {
                 moveSelection(by: -1)
                 return nil
             case 36: // return
-                if let index = selectedIndex {
-                    let results = searchVM.allResults
-                    if index >= 0 && index < results.count {
-                        play(results[index])
-                        return nil
-                    }
+                let results = searchVM.allResults
+                let selected = selectedIndex.flatMap { index in
+                    index >= 0 && index < results.count ? results[index] : nil
+                }
+                // Command-Return copies the debug report for the selected row,
+                // or for the search as a whole when nothing is selected — the
+                // only way to capture a search that returned nothing at all.
+                if event.modifierFlags.contains(.command) {
+                    copyDebugReport(for: selected)
+                    return nil
+                }
+                if let selected {
+                    play(selected)
+                    return nil
                 }
                 return event
             case 53: // escape
@@ -172,6 +237,13 @@ struct SearchView: View {
             Text("No results found.")
                 .foregroundStyle(.secondary)
                 .font(.caption)
+                // A search that found nothing is the most useful kind to
+                // report, and it has no row to command-click.
+                .contextMenu {
+                    Button("Copy Debug JSON", systemImage: "curlybraces") {
+                        copyDebugReport(for: nil)
+                    }
+                }
             Spacer()
         }
     }
@@ -198,7 +270,7 @@ struct SearchView: View {
                                 artwork: item.artwork,
                                 isLibrary: item.isLibrary
                             )
-                            .onTapGesture { play(item) }
+                            .onTapGesture { choose(item) }
 
                             actionButtons(for: item)
                         }
@@ -321,6 +393,11 @@ struct SearchView: View {
             ) {
                 favoriteItem(item)
             }
+        }
+        Divider()
+        // Same payload as Command-click, listed so it's discoverable.
+        Button("Copy Debug JSON", systemImage: "curlybraces") {
+            copyDebugReport(for: item)
         }
     }
 

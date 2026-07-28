@@ -41,6 +41,14 @@ import Observation
     /// Artist facet of the current search, kept for catalogue work resolution.
     private var activeArtist = ""
 
+    /// How the current query was read and routed. The deterministic reading is
+    /// held alongside the final one so a report shows what the model changed,
+    /// which is usually where a bad result starts.
+    private var activeInterpretation: SearchInterpretation?
+
+    /// Phase timings of the most recent completed search.
+    private(set) var lastTimings: SearchHistoryEntry.Timings?
+
     /// Log of executed searches and what they returned. Owned here (and exposed
     /// so it can be injected into the environment) since every search flows
     /// through this view model.
@@ -118,6 +126,24 @@ import Observation
     /// without one aren't re-fetched every time the song list changes.
     private var composerAttempted: Set<String> = []
     private let intentParser = SearchIntentParser()
+    /// Phase accounting for the search currently running; replaced per search.
+    private var searchClock = SearchClock()
+
+    /// Runs `body`, attributing its wall time to `phase`. The clock is captured
+    /// before awaiting, so a request that outlives its search records against
+    /// the search that started it rather than the one that replaced it.
+    /// `body` is explicitly `@MainActor`: the default isolation applies to
+    /// declarations, not to function types, so an unannotated closure would be
+    /// nonisolated and the request it captures would cross isolation to reach it.
+    private func timed<T>(
+        _ phase: SearchClock.Phase,
+        _ body: @MainActor () async throws -> T
+    ) async rethrows -> T {
+        let clock = searchClock
+        clock.begin(phase)
+        defer { clock.end(phase) }
+        return try await body()
+    }
 
     // MARK: - Prewarm
 
@@ -161,33 +187,21 @@ import Observation
             isLoading = true
             errorMessage = nil
 
-            // Phase timings are recorded into history; the intent parse and the
-            // network round-trip are kept apart because they fail slow in
-            // different ways and only the split says which one is at fault.
-            let clock = ContinuousClock()
-            let searchStarted = clock.now
+            // Phase timings are recorded into history. The model, the network
+            // and our own work fail slow in different ways, and only the split
+            // says which one is at fault. One clock per search: a superseded
+            // search keeps its own, so a late request can't bill the search
+            // that replaced it.
+            let clock = SearchClock()
+            searchClock = clock
 
             // Resolve facets: an instant deterministic parse, refined into
-            // structured facets by the on-device model when it's available.
+            // structured facets by the on-device model when it's available and
+            // its reading survives the guards in `SearchFacets.resolve`.
             let deterministic = SearchFacets(deterministicallyParsing: trimmed)
-            var facets = deterministic
-            var refinedByModel = false
-            let parseStarted = clock.now
-            let intent = await intentParser.parse(trimmed)
-            let intentElapsed = clock.now - parseStarted
-            if let intent,
-               !intent.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                facets = intent.facets
-                refinedByModel = true
-            }
-            // A call sign is an opaque identifier, not a word, and the model's
-            // spelling correction treats it as one — "kbco radio" comes back as
-            // "CPR", which would quietly play a station the user didn't ask for.
-            // Wrong-station is worse than no-station, so a radio search always
-            // keeps the literal term that was typed.
-            if facets.categories.contains(.station) {
-                facets.term = deterministic.term
-            }
+            let intent = await timed(.model) { await intentParser.parse(trimmed) }
+            let (facets, refinedByModel) = SearchFacets.resolve(
+                query: trimmed, modelFacets: intent?.facets)
 
             guard !Task.isCancelled else { return }
 
@@ -202,6 +216,14 @@ import Observation
             activeSongReference = CatalogueReference.extract(from: facets.song)
                 ?? CatalogueReference.extract(from: trimmed) ?? ""
             activeArtist = facets.artist
+            // Assembled after the reference is extracted, or it would carry the
+            // previous search's.
+            activeInterpretation = SearchInterpretation(
+                deterministicFacets: deterministic,
+                facets: facets,
+                strategy: .init(strategy),
+                catalogueReference: activeSongReference
+            )
             // Resolved-item strategies (album tracks, artist top songs) return a
             // single full list of songs, so disable the per-category cap.
             switch strategy {
@@ -210,18 +232,16 @@ import Observation
             case .text(_, let categories): activeCategories = categories
             }
 
-            let executeStarted = clock.now
             await execute(strategy)
-            let executeElapsed = clock.now - executeStarted
 
             if !Task.isCancelled {
                 isLoading = false
                 recordHistory(
                     query: trimmed,
                     timings: SearchHistoryEntry.Timings(
-                        intent: intentElapsed,
-                        search: executeElapsed,
-                        total: clock.now - searchStarted
+                        model: clock.duration(.model),
+                        network: clock.duration(.network),
+                        total: clock.total
                     )
                 )
                 refreshComposers()
@@ -273,7 +293,27 @@ import Observation
     /// the raw collections (not the capped `allResults`) so history reflects
     /// everything the search actually returned.
     private func recordHistory(query: String, timings: SearchHistoryEntry.Timings) {
-        let counts = SearchHistoryEntry.ResultCounts(
+        lastTimings = timings
+        history.record(
+            query: query,
+            usedIntelligence: usedIntelligence,
+            counts: currentCounts,
+            results: resultGroups(limit: Self.historyResultsPerGroup),
+            timings: timings,
+            interpretation: activeInterpretation
+        )
+    }
+
+    /// How many results per group history keeps. A sample, not the whole set:
+    /// the log holds 200 searches in UserDefaults and is rewritten after every
+    /// one, so an uncapped list would grow the blob by an order of magnitude.
+    /// A live report (the `{ }` button) keeps everything.
+    private static let historyResultsPerGroup = 10
+
+    /// Per-category result counts, taken from the raw collections rather than
+    /// the capped `allResults` so they reflect everything the search returned.
+    private var currentCounts: SearchHistoryEntry.ResultCounts {
+        SearchHistoryEntry.ResultCounts(
             librarySongs: librarySongs.count,
             libraryAlbums: libraryAlbums.count,
             libraryArtists: libraryArtists.count,
@@ -284,13 +324,91 @@ import Observation
             playlists: playlists.count,
             stations: stations.count
         )
-        let top = allResults.prefix(6).map { "\($0.title) — \($0.subtitle)" }
-        history.record(
-            query: query,
-            usedIntelligence: usedIntelligence,
-            counts: counts,
-            topResults: top,
-            timings: timings
+    }
+
+    // MARK: - Debugging
+
+    /// The raw results grouped by kind, mirroring `currentCounts`. Built from
+    /// the collections themselves rather than `allResults`, which is capped for
+    /// display and would hide most of what a search returned. `limit` caps each
+    /// group; nil keeps everything.
+    private func resultGroups(limit: Int? = nil) -> SearchResultGroups {
+        func capped<Item>(_ items: MusicItemCollection<Item>) -> [Item] {
+            guard let limit else { return Array(items) }
+            return Array(items.prefix(limit))
+        }
+        func songItem(_ song: Song) -> SearchResultGroups.Item {
+            .init(
+                id: song.id.rawValue,
+                title: song.title,
+                subtitle: song.artistName,
+                composer: song.composerName ?? composers[song.id.rawValue],
+                url: song.url?.absoluteString
+            )
+        }
+        func albumItem(_ album: Album) -> SearchResultGroups.Item {
+            .init(id: album.id.rawValue, title: album.title, subtitle: album.artistName,
+                  url: album.url?.absoluteString)
+        }
+        func artistItem(_ artist: Artist) -> SearchResultGroups.Item {
+            .init(id: artist.id.rawValue, title: artist.name, subtitle: "",
+                  url: artist.url?.absoluteString)
+        }
+        func playlistItem(_ playlist: Playlist) -> SearchResultGroups.Item {
+            .init(id: playlist.id.rawValue, title: playlist.name,
+                  subtitle: playlist.curatorName ?? "", url: playlist.url?.absoluteString)
+        }
+        func stationItem(_ station: Station) -> SearchResultGroups.Item {
+            .init(id: station.id.rawValue, title: station.name,
+                  subtitle: station.stationProviderName ?? "", url: station.url?.absoluteString)
+        }
+
+        return SearchResultGroups(
+            librarySongs: capped(librarySongs).map(songItem),
+            libraryAlbums: capped(libraryAlbums).map(albumItem),
+            libraryArtists: capped(libraryArtists).map(artistItem),
+            libraryPlaylists: capped(libraryPlaylists).map(playlistItem),
+            songs: capped(songs).map(songItem),
+            albums: capped(albums).map(albumItem),
+            artists: capped(artists).map(artistItem),
+            playlists: capped(playlists).map(playlistItem),
+            stations: capped(stations).map(stationItem)
+        )
+    }
+
+    /// Everything known about the search behind the current results: the query,
+    /// both readings of it, the strategy it routed to, the phase timings, and
+    /// every result in display order. `selected` marks the row the report was
+    /// taken from — the one that looked wrong.
+    func debugReport(selected: SearchResultItem? = nil) -> SearchDebugReport {
+        let onScreen = allResults
+        let displayed = onScreen.enumerated().map { index, item in
+            SearchDebugReport.Result(
+                index: index,
+                section: item.sectionName,
+                title: item.title,
+                subtitle: item.subtitle,
+                composer: composer(for: item),
+                id: item.id,
+                isLibrary: item.isLibrary
+            )
+        }
+        let selectedResult = selected.flatMap { item in
+            displayed.first { $0.id == item.id }
+        }
+        return SearchDebugReport(
+            capturedAt: Date(),
+            app: .init(),
+            query: .init(
+                raw: searchQuery,
+                usedIntelligence: usedIntelligence,
+                interpretation: activeInterpretation
+            ),
+            timings: lastTimings.map(SearchDebugReport.Timings.init),
+            counts: currentCounts,
+            selected: selectedResult,
+            results: resultGroups(),
+            displayed: displayed
         )
     }
 
@@ -334,9 +452,11 @@ import Observation
         let work = CatalogueReference.workLevel(reference)
         let searchTerm = artist.isEmpty ? term : "\(artist) \(work)"
         do {
-            var request = MusicCatalogSearchRequest(term: searchTerm, types: [Album.self])
-            request.limit = 10
-            let response = try await request.response()
+            let response = try await timed(.network) {
+                var request = MusicCatalogSearchRequest(term: searchTerm, types: [Album.self])
+                request.limit = 10
+                return try await request.response()
+            }
             guard !Task.isCancelled else { return }
 
             let candidates = CatalogueReference.ranked(
@@ -345,7 +465,7 @@ import Observation
                   CatalogueReference.matchTier(title: album.title, reference: work) > 0
             else { return }
 
-            let detailed = try await album.with([.tracks])
+            let detailed = try await timed(.network) { try await album.with([.tracks]) }
             guard !Task.isCancelled else { return }
 
             // The album is the work, so its tracks only have to supply the
@@ -385,21 +505,27 @@ import Observation
     /// if the model declines or fails.
     private func rerankByVibe(_ vibe: String, query: String) async {
         let playlistArray = Array(playlists)
-        if let kept = await intentParser.rerank(
-            candidates: playlistArray.map { "\($0.name) — \($0.curatorName ?? "Apple Music")" },
-            vibe: vibe, query: query
-        ) {
+        let keptPlaylists = await timed(.model) {
+            await intentParser.rerank(
+                candidates: playlistArray.map { "\($0.name) — \($0.curatorName ?? "Apple Music")" },
+                vibe: vibe, query: query
+            )
+        }
+        if let keptPlaylists {
             guard !Task.isCancelled else { return }
-            playlists = MusicItemCollection(kept.map { playlistArray[$0] })
+            playlists = MusicItemCollection(keptPlaylists.map { playlistArray[$0] })
         }
 
         let songArray = Array(songs)
-        if let kept = await intentParser.rerank(
-            candidates: songArray.map { "\($0.title) — \($0.artistName)" },
-            vibe: vibe, query: query
-        ) {
+        let keptSongs = await timed(.model) {
+            await intentParser.rerank(
+                candidates: songArray.map { "\($0.title) — \($0.artistName)" },
+                vibe: vibe, query: query
+            )
+        }
+        if let keptSongs {
             guard !Task.isCancelled else { return }
-            songs = MusicItemCollection(kept.map { songArray[$0] })
+            songs = MusicItemCollection(keptSongs.map { songArray[$0] })
         }
     }
 
@@ -409,9 +535,11 @@ import Observation
         resetCollections()
         do {
             let term = artist.isEmpty ? album : "\(album) \(artist)"
-            var request = MusicCatalogSearchRequest(term: term, types: [Album.self])
-            request.limit = 10
-            let response = try await request.response()
+            let response = try await timed(.network) {
+                var request = MusicCatalogSearchRequest(term: term, types: [Album.self])
+                request.limit = 10
+                return try await request.response()
+            }
             guard !Task.isCancelled else { return }
 
             guard let matched = bestAlbum(in: response.albums, artist: artist) else {
@@ -419,7 +547,7 @@ import Observation
                 return
             }
 
-            let detailed = try await matched.with([.tracks])
+            let detailed = try await timed(.network) { try await matched.with([.tracks]) }
             guard !Task.isCancelled else { return }
 
             let albumSongs = (detailed.tracks ?? []).compactMap { track -> Song? in
@@ -440,9 +568,11 @@ import Observation
     private func performArtistTopSongsSearch(artist: String) async {
         resetCollections()
         do {
-            var request = MusicCatalogSearchRequest(term: artist, types: [Artist.self])
-            request.limit = 5
-            let response = try await request.response()
+            let response = try await timed(.network) {
+                var request = MusicCatalogSearchRequest(term: artist, types: [Artist.self])
+                request.limit = 5
+                return try await request.response()
+            }
             guard !Task.isCancelled else { return }
 
             guard let matched = response.artists.first else {
@@ -450,7 +580,7 @@ import Observation
                 return
             }
 
-            let detailed = try await matched.with([.topSongs])
+            let detailed = try await timed(.network) { try await matched.with([.topSongs]) }
             guard !Task.isCancelled else { return }
             songs = detailed.topSongs ?? []
         } catch is CancellationError {
@@ -466,9 +596,11 @@ import Observation
     private func performArtistAlbumsSearch(artist: String) async {
         resetCollections()
         do {
-            var request = MusicCatalogSearchRequest(term: artist, types: [Artist.self])
-            request.limit = 5
-            let response = try await request.response()
+            let response = try await timed(.network) {
+                var request = MusicCatalogSearchRequest(term: artist, types: [Artist.self])
+                request.limit = 5
+                return try await request.response()
+            }
             guard !Task.isCancelled else { return }
 
             guard let matched = response.artists.first else {
@@ -476,7 +608,7 @@ import Observation
                 return
             }
 
-            let detailed = try await matched.with([.albums])
+            let detailed = try await timed(.network) { try await matched.with([.albums]) }
             guard !Task.isCancelled else { return }
             albums = detailed.albums ?? []
         } catch is CancellationError {
@@ -503,7 +635,7 @@ import Observation
             if wanted.contains(.song) {
                 var request = MusicLibrarySearchRequest(term: term, types: [Song.self])
                 request.limit = limit
-                let response = try await request.response()
+                let response = try await timed(.network) { try await request.response() }
                 guard !Task.isCancelled else { return }
                 librarySongs = response.songs
             } else {
@@ -513,7 +645,7 @@ import Observation
             if wanted.contains(.album) {
                 var request = MusicLibrarySearchRequest(term: term, types: [Album.self])
                 request.limit = limit
-                let response = try await request.response()
+                let response = try await timed(.network) { try await request.response() }
                 guard !Task.isCancelled else { return }
                 libraryAlbums = response.albums
             } else {
@@ -523,7 +655,7 @@ import Observation
             if wanted.contains(.artist) {
                 var request = MusicLibrarySearchRequest(term: term, types: [Artist.self])
                 request.limit = limit
-                let response = try await request.response()
+                let response = try await timed(.network) { try await request.response() }
                 guard !Task.isCancelled else { return }
                 libraryArtists = response.artists
             } else {
@@ -533,7 +665,7 @@ import Observation
             if wanted.contains(.playlist) {
                 var request = MusicLibrarySearchRequest(term: term, types: [Playlist.self])
                 request.limit = limit
-                let response = try await request.response()
+                let response = try await timed(.network) { try await request.response() }
                 guard !Task.isCancelled else { return }
                 libraryPlaylists = response.playlists
             } else {
@@ -561,10 +693,11 @@ import Observation
         if wanted.contains(.station) { types.append(Station.self) }
 
         do {
-            var request = MusicCatalogSearchRequest(term: term, types: types)
-            request.limit = limit
-
-            let response = try await request.response()
+            let response = try await timed(.network) {
+                var request = MusicCatalogSearchRequest(term: term, types: types)
+                request.limit = limit
+                return try await request.response()
+            }
 
             guard !Task.isCancelled else { return }
 

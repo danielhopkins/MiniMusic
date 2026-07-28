@@ -83,6 +83,9 @@ targets:
       - MiniMusic/Utilities/SearchQueryParser.swift
       - MiniMusic/Utilities/SearchPlanner.swift
       - MiniMusic/Utilities/SearchHistory.swift
+      - MiniMusic/Utilities/SearchClock.swift
+      - MiniMusic/Utilities/SearchInterpretation.swift
+      - MiniMusic/Utilities/SearchResultGroups.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.boulderhopkins.MiniMusicTests

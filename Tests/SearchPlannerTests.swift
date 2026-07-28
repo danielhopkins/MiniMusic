@@ -128,4 +128,89 @@ struct SearchPlannerTests {
         let facets = SearchFacets(term: "mozart")
         #expect(SearchPlanner.plan(facets) == .text(term: "mozart", categories: []))
     }
+
+    @Test("Station wording is required for a query to name a station", arguments: [
+        ("cpr radio", true), ("wnyc station", true), ("npr stations", true),
+        ("time to say goodbye boccelli", false), ("bocelli", false), ("radiohead", false),
+    ])
+    func rawQueryNamesStation(query: String, expected: Bool) {
+        #expect(SearchFacets.rawQueryNamesStation(query) == expected)
+    }
+
+    @Test("A corrected term still resembling the query is trusted", arguments: [
+        ("Taylor Swift", "tailor swift songs"),
+        ("Bocelli", "time to say goodbye boccelli"),
+        ("classical", "exciting classical playlists"),
+        ("Matilda the Musical", "songs from the matilda netflix musical"),
+        ("Bohemian Rhapsody", "bohemian rhapsody"),
+        ("CPR", "cpr"), // Short words still count when they match exactly.
+        // A stylised name splits into fragments too short to compare word by
+        // word; the punctuation-free forms still match.
+        ("AC/DC", "acdc"),
+        ("U2", "u2"),
+        // Diacritics fold on both sides, in either direction.
+        ("Bjork", "björk"),
+        ("Beyoncé", "beyonce"),
+        // The model enriching a term with extra words it inferred is still a
+        // legitimate reading, so long as one word ties it to the query.
+        ("Queen Greatest Hits", "queen best of album"),
+    ])
+    func termResemblesQueryWhenCorrected(term: String, query: String) {
+        #expect(SearchFacets.termResemblesQuery(term, query: query))
+    }
+
+    @Test("A longer word merely starting with the query isn't a correction")
+    func longerWordIsNotACorrection() {
+        // "radio" must not vouch for "Radiohead" — containment only counts as a
+        // spelling fix between words of nearly the same length.
+        #expect(!SearchFacets.termResemblesQuery("Radiohead", query: "radio"))
+        #expect(SearchFacets.termResemblesQuery("Radiohead", query: "radiohead"))
+    }
+
+    @Test("A term sharing no word with the query is a fabrication, not a correction", arguments: [
+        ("Taylor Swift", "time to say goodbye"),
+        ("Taylor Swift", "time to say goodbye boccelli"),
+        ("Shallow", "shape of you"),
+        ("Taylor Swift", "let it be"),
+        ("Taylor Swift", "fix you"),
+    ])
+    func termDoesNotResembleQueryWhenFabricated(term: String, query: String) {
+        #expect(!SearchFacets.termResemblesQuery(term, query: query))
+    }
+
+    @Test("An explicit type keyword survives when the model drops it with nothing to justify that")
+    func categoryKeywordSurvivesUnjustifiedDrop() {
+        // "queen best of album": the deterministic parse reads the trailing
+        // "album" keyword, but the model came back with categories [song]
+        // and no artist/album/song facet to route through instead — the
+        // wrong kind of result would come back silently.
+        let modelFacets = SearchFacets(term: "Queen", categories: [.song])
+        #expect(SearchFacets.resolvedCategories(
+            modelFacets: modelFacets, deterministicCategories: [.album]) == [.album])
+    }
+
+    @Test("A model category change backed by a real facet is trusted")
+    func categoryKeywordOverrideEarnedByFacet() {
+        // "tailor swift songs from the red album": the trailing "album"
+        // keyword deterministically reads as [album], but the model's
+        // [song] here comes with an actual album facet to route through
+        // (→ albumTracks), so it's a legitimate, earned override.
+        let modelFacets = SearchFacets(
+            term: "Taylor Swift Red", artist: "Taylor Swift", album: "Red", categories: [.song])
+        #expect(SearchFacets.resolvedCategories(
+            modelFacets: modelFacets, deterministicCategories: [.album]) == [.song])
+    }
+
+    @Test("Categories agreeing or with no deterministic keyword pass through unchanged")
+    func categoryKeywordNoOverrideNeeded() {
+        #expect(SearchFacets.resolvedCategories(
+            modelFacets: SearchFacets(term: "piano", categories: [.playlist]),
+            deterministicCategories: [.playlist]) == [.playlist])
+        // "exciting classical playlists": the deterministic parser misses
+        // the mid-sentence "playlists" keyword entirely, so there's nothing
+        // to preserve — the model's own reading always stands.
+        #expect(SearchFacets.resolvedCategories(
+            modelFacets: SearchFacets(term: "classical", categories: [.playlist]),
+            deterministicCategories: []) == [.playlist])
+    }
 }
