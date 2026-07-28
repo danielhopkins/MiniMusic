@@ -414,7 +414,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				BUILD_NUMBER = 21;
+				BUILD_NUMBER = 22;
 				CODE_SIGN_ENTITLEMENTS = MiniMusic/MiniMusic.entitlements;
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
@@ -431,7 +431,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 26.723.1;
+				MARKETING_VERSION = 26.728.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.boulderhopkins.MiniMusic;
 				SDKROOT = macosx;
 				STRIP_INSTALLED_PRODUCT = YES;
@@ -583,7 +583,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				BUILD_NUMBER = 21;
+				BUILD_NUMBER = 22;
 				CODE_SIGN_ENTITLEMENTS = MiniMusic/MiniMusic.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
@@ -597,7 +597,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 26.723.1;
+				MARKETING_VERSION = 26.728.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.boulderhopkins.MiniMusic;
 				SDKROOT = macosx;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
