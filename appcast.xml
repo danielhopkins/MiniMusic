@@ -3,12 +3,12 @@
     <channel>
         <title>MiniMusic</title>
         <item>
-            <title>26.728.0</title>
-            <pubDate>Tue, 28 Jul 2026 14:57:47 -0600</pubDate>
-            <sparkle:version>22</sparkle:version>
-            <sparkle:shortVersionString>26.728.0</sparkle:shortVersionString>
+            <title>26.908.0</title>
+            <pubDate>Tue, 08 Sep 2026 10:52:22 -0600</pubDate>
+            <sparkle:version>24</sparkle:version>
+            <sparkle:shortVersionString>26.908.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/danielhopkins/MiniMusic/releases/download/v26.728.0/MiniMusic.dmg" length="4045872" type="application/octet-stream" sparkle:edSignature="uya9G/ojgIhJr6EuVoqADZAj1viqWUKljRraCTFk8g0tP4gxWVuVb7hZeexhO3/rBXLbXX6AcRwGd1qkFP9gAQ=="/>
+            <enclosure url="https://github.com/danielhopkins/MiniMusic/releases/download/v26.908.0/MiniMusic.dmg" length="4059541" type="application/octet-stream" sparkle:edSignature="hqJqLMxs8xHM0acXOdlzgeSqeKxM4A1h4EPbO5siddu57TAqHYcCSKA0gQRfhMrqcr95vvV/gqI6nRll+mqWBw=="/>
         </item>
     </channel>
 </rss>
