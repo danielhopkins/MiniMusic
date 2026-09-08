@@ -95,7 +95,6 @@ struct PlayerView: View {
         .fixedSize(horizontal: false, vertical: true)
         .reportsPanelHeight()
         .frame(maxHeight: .infinity, alignment: .top)
-        .keyboardShortcut(.space, modifiers: [])
     }
 
     // MARK: - Search Bar

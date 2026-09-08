@@ -59,6 +59,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Task { await CatalogueProbe.runPipeline(queries: queries, viewModel: searchVM) }
             return
         }
+        if APIProbe.requested {
+            Task { await APIProbe.run() }
+            return
+        }
+        if MediaKeyProbe.requested {
+            Task { await MediaKeyProbe.run(player: playerVM) }
+            return
+        }
         #endif
 
         migrateConflictingShortcut()

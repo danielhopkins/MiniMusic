@@ -139,6 +139,7 @@ import Observation
     // MARK: - Private
 
     nonisolated(unsafe) private let player = ApplicationMusicPlayer.shared
+    @ObservationIgnored private let nowPlaying = NowPlayingCenter()
     private var cancellables = Set<AnyCancellable>()
     @ObservationIgnored private var timeObserverTask: Task<Void, Never>?
     @ObservationIgnored private var metadataFetchTask: Task<Void, Never>?
@@ -169,6 +170,7 @@ import Observation
         observePlaybackState()
         observeCurrentEntry()
         startTimeObserver()
+        registerRemoteCommands()
     }
 
     deinit {
@@ -193,6 +195,19 @@ import Observation
             try? await player.play()
             applyPendingResumeIfNeeded()
         }
+    }
+
+    /// Discrete resume, which the media keys and Control Center send alongside
+    /// the toggle (a Bluetooth remote's Play is not a toggle).
+    func resume() {
+        guard !isPlaying else { return }
+        togglePlayPause()
+    }
+
+    /// Discrete pause, the counterpart to `resume()`.
+    func pause() {
+        guard isPlaying else { return }
+        Task { player.pause() }
     }
 
     /// Restarts playback from a remembered source, reusing the same entry point
@@ -225,6 +240,48 @@ import Observation
     func seek(to time: TimeInterval) {
         pendingResumeTime = nil
         player.playbackTime = time
+        refreshNowPlaying()
+    }
+
+    // MARK: - Now Playing
+
+    private func registerRemoteCommands() {
+        nowPlaying.registerCommands(
+            NowPlayingCenter.Handlers(
+                toggle: { [weak self] in self?.togglePlayPause() },
+                play: { [weak self] in self?.resume() },
+                pause: { [weak self] in self?.pause() },
+                next: { [weak self] in self?.skipForward() },
+                previous: { [weak self] in self?.skipBackward() },
+                seek: { [weak self] time in self?.seek(to: time) }
+            )
+        )
+    }
+
+    /// Republishes the system Now Playing panel.
+    ///
+    /// Driven by the events that change what it shows — track, play/pause, seek,
+    /// late-arriving classical metadata — rather than by the 2Hz progress tick:
+    /// the system extrapolates elapsed time from the published position and rate,
+    /// so ticking it would be pure churn.
+    private func refreshNowPlaying() {
+        guard !currentTitle.isEmpty else {
+            nowPlaying.update(nil)
+            return
+        }
+        nowPlaying.update(
+            NowPlayingCenter.Track(
+                title: currentTitle,
+                artist: currentArtist,
+                albumTitle: currentAlbumTitle,
+                composer: currentComposer,
+                duration: duration,
+                elapsed: playbackTime,
+                isPlaying: isPlaying,
+                isLive: isLiveStation,
+                artwork: artwork
+            )
+        )
     }
 
     /// After a restore, the first `play()` seeks to the saved position. MusicKit
@@ -479,7 +536,12 @@ import Observation
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.isPlaying = self.player.state.playbackStatus == .playing
+                // `objectWillChange` fires for every state change, so only a real
+                // transition is worth republishing Now Playing for.
+                let playing = self.player.state.playbackStatus == .playing
+                guard playing != self.isPlaying else { return }
+                self.isPlaying = playing
+                self.refreshNowPlaying()
             }
             .store(in: &cancellables)
     }
@@ -507,6 +569,7 @@ import Observation
             currentItemID = nil
             metadataFetchTask?.cancel()
             clearClassicalMetadata()
+            refreshNowPlaying()
             return
         }
 
@@ -534,6 +597,7 @@ import Observation
             clearClassicalMetadata()
         }
 
+        refreshNowPlaying()
         schedulePersist()
     }
 
@@ -559,6 +623,7 @@ import Observation
                 // Discard if the track changed while the fetch was in flight.
                 guard self.currentItemID == id else { return }
                 self.applyClassicalMetadata(from: song)
+                self.refreshNowPlaying()
             } catch {
                 // Non-fatal: keep whatever the queue entry provided.
             }

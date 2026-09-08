@@ -159,13 +159,19 @@ extension SearchFacets {
 
     /// The categories to actually search with: the model's own reading,
     /// unless it silently dropped a type keyword the user explicitly typed
-    /// ("queen best of **album**") while adding no artist, album, or song
-    /// facet that would justify the change — the only way that surfaces
-    /// afterward is the wrong kind of result coming back (songs instead of
-    /// the album search that was asked for). A model reading that does name
-    /// an artist/album/song earns the override, since that's exactly the
-    /// structured info that lets the planner route somewhere more specific
-    /// than a plain keyword-scoped search (e.g. "…songs from the red album").
+    /// ("queen best of **album**") and bought nothing with it — the only way
+    /// that surfaces afterward is the wrong kind of result coming back (songs
+    /// instead of the album search that was asked for).
+    ///
+    /// The override is earned when the model's facets route the planner
+    /// somewhere more specific than a plain keyword-scoped text search — an
+    /// album's track listing or an artist's top songs (e.g. "…songs from the
+    /// red album"). That structured route is the whole reason to trade away a
+    /// scope the user typed. Naming an artist or a song is not enough on its
+    /// own: "brahms op 118 album" came back with artist "Brahms", song
+    /// "Op. 118" and categories [song], and the song facet then blocks the
+    /// artist shortcuts, so the search was a plain text one after all — with
+    /// the typed "album" gone and every Brahms song in its place.
     static func resolvedCategories(
         modelFacets: SearchFacets, deterministicCategories: [SearchCategory]
     ) -> [SearchCategory] {
@@ -179,9 +185,8 @@ extension SearchFacets {
         // without routing anywhere better.
         if modelFacets.categories.isEmpty { return deterministicCategories }
 
-        guard modelFacets.artist.isEmpty, modelFacets.album.isEmpty, modelFacets.song.isEmpty
-        else { return modelFacets.categories }
-        return deterministicCategories
+        if case .text = SearchPlanner.plan(modelFacets) { return deterministicCategories }
+        return modelFacets.categories
     }
 
     /// The facets a search actually runs with, given the raw query and the
@@ -212,6 +217,18 @@ extension SearchFacets {
            termResemblesQuery(modelFacets.term, query: trimmed) {
             facets = modelFacets
             usedIntelligence = true
+        }
+
+        // The model is told to keep a catalogue reference in `term` as well as
+        // in `song`, and it drops the reference from `term` anyway: "brahms op
+        // 118 album" came back with term "Brahms". The text search then runs on
+        // the composer's name alone and returns his whole catalogue, so put the
+        // reference back. Its absence from `term` is the test, not which facet
+        // holds it, so a reading that kept it is left untouched.
+        if CatalogueReference.extract(from: facets.term) == nil,
+           let reference = CatalogueReference.extract(from: facets.song)
+               ?? CatalogueReference.extract(from: trimmed) {
+            facets.term = facets.term.isEmpty ? reference : "\(facets.term) \(reference)"
         }
 
         // Keep a type keyword the user explicitly typed when the model dropped

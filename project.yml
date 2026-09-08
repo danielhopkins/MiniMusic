@@ -29,12 +29,12 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.boulderhopkins.MiniMusic
-        MARKETING_VERSION: "26.728.0"
+        MARKETING_VERSION: "26.728.1"
         # The build number's single source of truth — release.sh and install.sh
         # bump this line. CFBundleVersion (CURRENT_PROJECT_VERSION) is derived
         # from it per configuration so it stays a plain integer here and both
         # scripts can keep doing integer arithmetic on it.
-        BUILD_NUMBER: "22"
+        BUILD_NUMBER: "23"
         CURRENT_PROJECT_VERSION: "$(BUILD_NUMBER)"
         SWIFT_VERSION: "6.2"
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
@@ -86,6 +86,7 @@ targets:
       - MiniMusic/Utilities/SearchClock.swift
       - MiniMusic/Utilities/SearchInterpretation.swift
       - MiniMusic/Utilities/SearchResultGroups.swift
+      - MiniMusic/Utilities/StationNameMatch.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.boulderhopkins.MiniMusicTests

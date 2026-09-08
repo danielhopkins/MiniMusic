@@ -434,7 +434,8 @@ import Observation
             // titles containing the reference to the top.
             if !activeSongReference.isEmpty {
                 await surfaceCatalogueWork(
-                    activeSongReference, artist: activeArtist, term: term)
+                    activeSongReference, artist: activeArtist, term: term,
+                    categories: categories)
                 boostCatalogueMatches(activeSongReference)
             }
             // The lexical search ignores mood words, so re-rank by the vibe.
@@ -444,11 +445,14 @@ import Observation
         }
     }
 
-    /// Fetches the exact tracks of a catalogue-referenced work by resolving its
-    /// album — Apple catalogues works as albums titled with the work-level
-    /// number — and prepends the tracks whose titles contain the full reference
-    /// to the song results. Best-effort: any miss leaves the results untouched.
-    private func surfaceCatalogueWork(_ reference: String, artist: String, term: String) async {
+    /// Surfaces the work a catalogue reference names by resolving its album —
+    /// Apple catalogues works as albums titled with the work-level number.
+    /// The album itself is prepended to the album results, and the tracks whose
+    /// titles carry the full reference to the song results, each only when that
+    /// kind is in scope. Best-effort: any miss leaves the results untouched.
+    private func surfaceCatalogueWork(
+        _ reference: String, artist: String, term: String, categories: [SearchCategory]
+    ) async {
         let work = CatalogueReference.workLevel(reference)
         let searchTerm = artist.isEmpty ? term : "\(artist) \(work)"
         do {
@@ -464,6 +468,14 @@ import Observation
             guard let album = candidates.first,
                   CatalogueReference.matchTier(title: album.title, reference: work) > 0
             else { return }
+
+            // An album search for the work is asking for exactly this record,
+            // and Apple's lexical search does not reliably return it: "brahms
+            // op 118 album" came back with no albums at all.
+            if categories.isEmpty || categories.contains(.album) {
+                albums = MusicItemCollection([album] + albums.filter { $0.id != album.id })
+            }
+            guard categories.isEmpty || categories.contains(.song) else { return }
 
             let detailed = try await timed(.network) { try await album.with([.tracks]) }
             guard !Task.isCancelled else { return }
@@ -706,7 +718,8 @@ import Observation
             albums = response.albums
             artists = response.artists
             playlists = response.playlists
-            stations = Self.matchingStations(response.stations, matching: term)
+            stations = Self.matchingStations(response.stations, matching: term,
+                                             scopedToStations: wanted == [.station])
         } catch is CancellationError {
             // Ignored — search was superseded by a newer query.
         } catch {
@@ -715,38 +728,27 @@ import Observation
         }
     }
 
-    /// Narrows station results to those whose name actually matches the query.
+    /// Narrows station results to those whose name actually answers the query.
     ///
     /// This gate is the only thing standing between a query and a wrong station,
     /// because an unmatched name doesn't come back empty: searching "z100"
-    /// returns twenty unrelated stations by fuzzy fallback. Requiring every
-    /// query token to appear in the station's name turns those into no results,
-    /// which is the honest answer for a station Apple doesn't carry.
+    /// returns twenty unrelated stations by fuzzy fallback. `StationNameMatch`
+    /// holds the rules, including the partial match a station-scoped query falls
+    /// back to.
     ///
     /// Deliberately *not* filtered on `isLive`. Apple's catalog holds both live
     /// broadcasts (its own stations and NPR members) and algorithmic genre
     /// stations like "Classical Station" or "Bach Station", and both are things
     /// worth finding. The name check alone is what keeps the junk out.
     private static func matchingStations(
-        _ stations: MusicItemCollection<Station>, matching term: String
+        _ stations: MusicItemCollection<Station>, matching term: String,
+        scopedToStations: Bool
     ) -> MusicItemCollection<Station> {
-        func normalized(_ text: String) -> String {
-            text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
-        }
-        // Single characters are dropped: they match almost any name, which would
-        // defeat the point of the check.
-        let tokens = normalized(term)
-            .split { !$0.isLetter && !$0.isNumber }
-            .map(String.init)
-            .filter { $0.count > 1 }
-        guard !tokens.isEmpty else { return [] }
-
-        return MusicItemCollection(
-            stations.filter { station in
-                let name = normalized(station.name)
-                return tokens.allSatisfy { name.contains($0) }
-            }
+        let stations = Array(stations)
+        let kept = StationNameMatch.keptIndices(
+            names: stations.map(\.name), term: term, scopedToStations: scopedToStations
         )
+        return MusicItemCollection(kept.map { stations[$0] })
     }
 
     /// Zeroes every result collection without touching loading/error/intent

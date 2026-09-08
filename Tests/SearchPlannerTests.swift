@@ -201,6 +201,17 @@ struct SearchPlannerTests {
             modelFacets: modelFacets, deterministicCategories: [.album]) == [.song])
     }
 
+    @Test("Facets the planner never routes through don't earn the override")
+    func categoryOverrideNeedsAStructuredRoute() {
+        // "brahms op 118 album": artist and song are both named, but a named
+        // song blocks the artist shortcuts, so the planner falls through to a
+        // plain text search. Nothing was gained by dropping the typed "album".
+        let modelFacets = SearchFacets(
+            term: "Brahms Op. 118", artist: "Brahms", song: "Op. 118", categories: [.song])
+        #expect(SearchFacets.resolvedCategories(
+            modelFacets: modelFacets, deterministicCategories: [.album]) == [.album])
+    }
+
     @Test("Categories agreeing or with no deterministic keyword pass through unchanged")
     func categoryKeywordNoOverrideNeeded() {
         #expect(SearchFacets.resolvedCategories(

@@ -141,6 +141,32 @@ struct SearchPipelineTests {
             == SearchFacets(term: "Queen", categories: [.song]))
     }
 
+    @Test("A catalogue reference the model dropped from the term is restored")
+    func catalogueReferenceRestoredToTerm() {
+        // The model is told to keep the reference in `term`, and drops it:
+        // "brahms op 118 album" came back with term "Brahms" alone, so the
+        // search returned the composer's whole catalogue.
+        let model = SearchFacets(term: "Brahms", artist: "Brahms", song: "Op. 118",
+                                 categories: [.song])
+        #expect(resolve("brahms op 118 album", model).term == "Brahms op 118")
+
+        // A reading that kept the reference is left exactly as it is.
+        let kept = SearchFacets(term: "Chopin Op. 28 No. 24", artist: "Chopin",
+                                song: "Op. 28 No. 24", categories: [.song])
+        #expect(resolve("chopin op 28 no 24", kept).term == "Chopin Op. 28 No. 24")
+    }
+
+    @Test("An album keyword survives a reading that routes to a text search anyway")
+    func explicitKeywordSurvivesUnusedFacets() {
+        // The whole failing query. The model named an artist and a song, but
+        // the song facet blocks the artist shortcuts, so the search is a plain
+        // text one — the typed "album" bought nothing and must stand.
+        let model = SearchFacets(term: "Brahms", artist: "Brahms", song: "Op. 118",
+                                 categories: [.song])
+        #expect(strategy(for: "brahms op 118 album", model: model)
+            == .text(term: "Brahms op 118", categories: [.album]))
+    }
+
     @Test("Without the model, a natural-language query never resolves an album or artist")
     func fallbackNeverResolvesFacets() {
         // The deterministic parser has no artist/album facets, so even a rich
