@@ -1,0 +1,70 @@
+# Build the app and run the unit tests on every pull request and push to main.
+#
+# This repo is public, so a pull request can come from a fork and run any code.
+# Keep this workflow on `pull_request` (never `pull_request_target`), on a
+# GitHub-hosted runner, with a read-only token and no secrets. Nothing here is
+# signed: release.sh signs and notarizes on a developer's Mac.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    name: Build & Test
+    # project.yml targets macOS 27.0. This is the only GitHub-hosted image with
+    # Xcode 27 and its SDK, and it runs macOS 27, which the tests need to launch.
+    runs-on: xcode-27
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+
+      - name: Install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install --quiet xcodegen
+
+      # release.sh also builds from a freshly generated project.
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # Do not pipe xcodebuild: its exit code is what fails the check.
+      - name: Build app (Release, unsigned)
+        run: |
+          xcodebuild build \
+            -project MiniMusic.xcodeproj \
+            -scheme MiniMusic \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath build/DerivedData \
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Run unit tests
+        run: |
+          xcodebuild test \
+            -project MiniMusic.xcodeproj \
+            -scheme MiniMusicTests \
+            -destination 'platform=macOS' \
+            -derivedDataPath build/DerivedData \
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO
