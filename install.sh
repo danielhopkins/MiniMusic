@@ -6,11 +6,12 @@ APP_NAME="MiniMusic"
 PROJECT_YML="${SCRIPT_DIR}/project.yml"
 INSTALL_DIR="/Applications"
 
-# Bump patch version in project.yml
+cd "$SCRIPT_DIR"
+
+# Set today's version in project.yml (CalVer: YY.MMDD.Patch). An install makes no
+# tag, so two installs on one day can share a version; the build number differs.
 CURRENT_VERSION=$(grep 'MARKETING_VERSION:' "$PROJECT_YML" | sed 's/.*"\(.*\)"/\1/')
-IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
-NEW_PATCH=$((PATCH + 1))
-NEW_VERSION="${MAJOR}.${MINOR}.${NEW_PATCH}"
+NEW_VERSION=$("${SCRIPT_DIR}/Scripts/version.sh" --next)
 sed -i '' "s/MARKETING_VERSION: \"${CURRENT_VERSION}\"/MARKETING_VERSION: \"${NEW_VERSION}\"/" "$PROJECT_YML"
 echo "Version: ${CURRENT_VERSION} → ${NEW_VERSION}"
 
@@ -22,7 +23,6 @@ sed -i '' "s/BUILD_NUMBER: \"${CURRENT_BUILD}\"/BUILD_NUMBER: \"${NEW_BUILD}\"/"
 echo "Build: ${CURRENT_BUILD} → ${NEW_BUILD}"
 
 # Regenerate Xcode project
-cd "$SCRIPT_DIR"
 xcodegen generate
 
 # Build
